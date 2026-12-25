@@ -6,6 +6,7 @@ packages:
   # never built in-repo, so they stay out of the workspace and pin their own
   # dependency versions instead of using workspace protocols like catalog:.
   - '!apps/example-*'
+  - '!apps/jarvis'
   - 'packages/*'
   - 'packages/themes/*'
   - 'internal/*'
