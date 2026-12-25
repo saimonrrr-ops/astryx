@@ -112,8 +112,9 @@ function Jarvis() {
               onPressedChange={on => {
                 speaker.enabled = on;
                 setVoiceOn(on);
-              }}
-            />
+              }}>
+              {voiceOn ? '声で返事：入' : '声で返事：切'}
+            </ToggleButton>
           )}
           <Button
             label="新しい会話"

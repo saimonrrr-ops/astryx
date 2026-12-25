@@ -55,6 +55,10 @@ body {
   min-height: 0;
 }
 
+.chat > * {
+  height: 100%;
+}
+
 .message-text {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
