@@ -1,3 +1,5 @@
+// Copyright (c) Meta Platforms, Inc. and affiliates.
+
 import {randomUUID} from 'node:crypto';
 import {mkdir, readFile, rename, writeFile} from 'node:fs/promises';
 import {basename, dirname} from 'node:path';
@@ -20,6 +22,8 @@ const FileSchema = z.object({
 export class Store {
   #file: string;
   #items: Item[];
+  /** Goes up each time a memory is deleted, so old conversations can be dropped. */
+  memoryRevision = 0;
   #queue: Promise<unknown> = Promise.resolve();
   readonly warning: string | null;
 
@@ -86,11 +90,16 @@ export class Store {
     });
   }
 
-  remove(id: string): Promise<boolean> {
-    return this.#change(items => {
+  async remove(id: string): Promise<boolean> {
+    const isMemory = this.get(id)?.kind === 'memory';
+    const removed = await this.#change(items => {
       const next = items.filter(item => item.id !== id);
       return [next, next.length !== items.length];
     });
+    if (removed && isMemory) {
+      this.memoryRevision += 1;
+    }
+    return removed;
   }
 
   /** Runs changes one at a time. Memory changes only after the file is safe. */

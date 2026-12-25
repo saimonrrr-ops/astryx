@@ -1,3 +1,5 @@
+// Copyright (c) Meta Platforms, Inc. and affiliates.
+
 import {mkdtemp, readFile, readdir, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -60,4 +62,14 @@ test('書き込めなければ変更をなかったことにする', async () =>
   await writeFile(join(dir, 'data'), 'フォルダではない');
   await expect(store.remove(item.id)).rejects.toThrow();
   expect(store.list()).toEqual([item]);
+});
+
+test('記憶が消えたときだけ版が進む', async () => {
+  const store = await Store.open(file);
+  const memory = await store.add('memory', '猫が好き');
+  const note = await store.add('note', '牛乳');
+  await store.remove(note.id);
+  expect(store.memoryRevision).toBe(0);
+  await store.remove(memory.id);
+  expect(store.memoryRevision).toBe(1);
 });
