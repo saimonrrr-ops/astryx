@@ -22,7 +22,7 @@ const FileSchema = z.object({
 export class Store {
   #file: string;
   #items: Item[];
-  /** Goes up each time a memory is deleted, so old conversations can be dropped. */
+  /** Goes up each time a memory is deleted or reworded, so old conversations can be dropped. */
   memoryRevision = 0;
   #queue: Promise<unknown> = Promise.resolve();
   readonly warning: string | null;
@@ -75,8 +75,12 @@ export class Store {
     return this.#change(items => [[...items, item], item]);
   }
 
-  update(id: string, patch: {text?: string; done?: boolean}): Promise<Item> {
-    return this.#change(items => {
+  async update(
+    id: string,
+    patch: {text?: string; done?: boolean},
+  ): Promise<Item> {
+    const before = this.get(id);
+    const updated = await this.#change<Item>(items => {
       const current = items.find(item => item.id === id);
       if (!current) {
         throw new Error('指定された項目が見つかりません。');
@@ -88,6 +92,10 @@ export class Store {
       };
       return [items.map(item => (item.id === id ? next : item)), next];
     });
+    if (updated.kind === 'memory' && updated.text !== before?.text) {
+      this.memoryRevision += 1;
+    }
+    return updated;
   }
 
   async remove(id: string): Promise<boolean> {

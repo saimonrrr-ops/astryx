@@ -12,7 +12,8 @@ class FakeUtterance {
     this.text = text;
   }
 }
-const japanese = {lang: 'ja-JP', name: 'Kyoko'};
+const remote = {lang: 'ja-JP', name: 'Remote', localService: false};
+const japanese = {lang: 'ja-JP', name: 'Kyoko', localService: true};
 let queue: FakeUtterance[];
 let spoken: string[];
 let changes: boolean[];
@@ -24,7 +25,7 @@ beforeEach(() => {
   changes = [];
   vi.stubGlobal('SpeechSynthesisUtterance', FakeUtterance);
   vi.stubGlobal('speechSynthesis', {
-    getVoices: () => [{lang: 'en-US', name: 'Alex'}, japanese],
+    getVoices: () => [{lang: 'en-US', name: 'Alex'}, remote, japanese],
     speak: (utterance: FakeUtterance) => {
       queue.push(utterance);
       spoken.push(utterance.text);
@@ -39,7 +40,7 @@ beforeEach(() => {
 });
 const finishOne = () => queue.shift()!.onend?.();
 
-test('文ごとに区切って日本語の声で読む', () => {
+test('文ごとに区切り、パソコン内の日本語の声を優先して読む', () => {
   speaker.push('かしこ');
   expect(spoken).toEqual([]);
   speaker.push('まりました。次');

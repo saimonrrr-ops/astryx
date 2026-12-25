@@ -76,17 +76,20 @@ function Jarvis() {
       ? jarvis.activity
       : STATE_LABEL[state];
 
-  const summary =
-    jarvis.confirmation?.summary ??
-    (removing
-      ? `${KIND_LABEL[removing.kind]}「${removing.text}」を削除しますか？`
-      : null);
+  // The question on screen stays until it is answered. Its dialog blocks the
+  // list, so only a question from the list can already be open.
+  const question = removing
+    ? {
+        id: `item:${removing.id}`,
+        summary: `${KIND_LABEL[removing.kind]}「${removing.text}」を削除しますか？`,
+      }
+    : jarvis.confirmation;
   const answer = (approved: boolean) => {
-    if (jarvis.confirmation) {
+    if (!removing) {
       void jarvis.answer(approved);
       return;
     }
-    if (approved && removing) {
+    if (approved) {
       void jarvis.removeItem(removing.id);
     }
     setRemoving(null);
@@ -173,9 +176,9 @@ function Jarvis() {
                     )
                   }
                 />
-                {voice.supported && (
+                {(voice.supported || speaker.supported) && (
                   <p id="voice-note" className="voice-note">
-                    音声はブラウザの提供元に送られることがあります。
+                    声を使うと、音声や返事の文がブラウザの提供元に送られることがあります。
                   </p>
                 )}
               </>
@@ -213,7 +216,11 @@ function Jarvis() {
           </div>
         </Drawer>
       )}
-      <ConfirmDialog summary={summary} onAnswer={answer} />
+      <ConfirmDialog
+        id={question?.id ?? null}
+        summary={question?.summary ?? ''}
+        onAnswer={answer}
+      />
     </div>
   );
 }

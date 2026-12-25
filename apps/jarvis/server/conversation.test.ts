@@ -178,24 +178,118 @@ test('失敗した発言は履歴に残らない', async () => {
   expect(JSON.stringify(fake.requests[2])).not.toContain('失敗する発言');
 });
 
-test('中断した発言は履歴に残らず、エラーにもならない', async () => {
-  await start([{...say('長い話'), hang: true}, say('はい。')]);
+async function sendAndStopAt(text: string, type: ChatEvent['type']) {
   const controller = new AbortController();
   await conversation.send(
-    '話して',
+    text,
     event => {
       events.push(event);
-      if (event.type === 'text') {
+      if (event.type === type) {
         controller.abort();
       }
     },
     async () => true,
     controller.signal,
   );
+}
+const roles = (index: number) =>
+  fake.requests[index].messages.map(message => message.role);
+
+test('途中で止めても、見せたところまでは次の発言に引き継ぐ', async () => {
+  await start([{...say('長い話'), hang: true}, say('はい。'), say('はい。')]);
+  await sendAndStopAt('話して', 'text');
   expect(errors()).toEqual([]);
   expect(events.at(-1)).toEqual({type: 'done'});
+  await send('もっと短く');
+  const {messages} = fake.requests[1];
+  expect(roles(1)).toEqual(['user', 'assistant', 'user']);
+  expect(messages[1].content).toEqual([{type: 'text', text: '長い話'}]);
+  expect(lastText(1)).toContain('途中で止まりました');
   await send('次');
-  expect(fake.requests[1].messages).toHaveLength(1);
+  expect(lastText(2)).not.toContain('途中で止まりました');
+});
+
+test('ツールの後で止めても、済んだことを次の発言に引き継ぐ', async () => {
+  await start([
+    callTools({name: 'add_item', input: {kind: 'note', text: '牛乳'}}),
+    {...say('承知'), hang: true},
+    say('はい。'),
+  ]);
+  await sendAndStopAt('牛乳をメモして', 'text');
+  await send('それを卵に変えて');
+  expect(roles(2)).toEqual(['user', 'assistant', 'user', 'assistant', 'user']);
+  expect(fake.requests[2].messages[2].content).toMatchObject([
+    {type: 'tool_result', tool_use_id: 'toolu_0', is_error: false},
+  ]);
+});
+
+test('ツールの途中で止めたら残りは実行せず、全部に結果を付ける', async () => {
+  await start([
+    callTools(
+      {name: 'add_item', input: {kind: 'note', text: '1つ目'}},
+      {name: 'add_item', input: {kind: 'note', text: '2つ目'}},
+    ),
+    say('はい。'),
+  ]);
+  await sendAndStopAt('2つメモして', 'items-changed');
+  expect(store.list().map(item => item.text)).toEqual(['1つ目']);
+  await send('次');
+  expect(roles(1)).toEqual(['user', 'assistant', 'user', 'user']);
+  expect(fake.requests[1].messages[2].content).toMatchObject([
+    {tool_use_id: 'toolu_0', is_error: false},
+    {tool_use_id: 'toolu_1', is_error: true},
+  ]);
+});
+
+test('ツールの後で失敗しても、やり直しで二重にならないよう引き継ぐ', async () => {
+  await start([
+    callTools({name: 'add_item', input: {kind: 'todo', text: '洗濯'}}),
+    {status: 500},
+    say('もう入っています。'),
+  ]);
+  await send('洗濯を入れて');
+  await send('洗濯を入れて');
+  expect(JSON.stringify(fake.requests[2].messages[2])).toContain('洗濯');
+  expect(roles(2)).toEqual(['user', 'assistant', 'user', 'user']);
+});
+
+test('検索の途中で止めたら、終わっていない検索は送り直さない', async () => {
+  await start([
+    {
+      stopReason: 'pause_turn',
+      content: [
+        {type: 'text', text: ['調べます。']},
+        {type: 'server_tool_use', id: 's1', name: 'web_search', input: {}},
+      ],
+    },
+    {...say('結果は'), hang: true},
+    say('はい。'),
+  ]);
+  const controller = new AbortController();
+  await conversation.send(
+    '調べて',
+    event => {
+      if (event.type === 'text' && event.delta === '結果は') {
+        controller.abort();
+      }
+    },
+    async () => true,
+    controller.signal,
+  );
+  await send('次');
+  expect(roles(2)).toEqual(['user', 'assistant', 'user']);
+  expect(fake.requests[2].messages[1].content).toEqual([
+    {type: 'text', text: '調べます。結果は'},
+  ]);
+});
+
+test('記憶を書き換えたら、前の内容は送らない', async () => {
+  const memory = await store.add('memory', '持病は喘息');
+  await start([say('はい。'), say('はい。')]);
+  await send('こんにちは');
+  await store.update(memory.id, {text: '散歩が好き'});
+  await send('私のことを教えて');
+  expect(JSON.stringify(fake.requests[1])).not.toContain('喘息');
 });
 
 test('中断は確認待ちを断ったことにする', async () => {
@@ -291,6 +385,22 @@ test.each<[string, FakeReply, string]>([
     'うまく応答できませんでした。もう一度お試しください。',
   ],
   [
+    '残高不足',
+    {
+      status: 400,
+      error: {
+        type: 'invalid_request_error',
+        message: 'Your credit balance is too low to access the Anthropic API.',
+      },
+    },
+    'Claudeの残高または利用上限に達しています。Claude Consoleの支払い設定を確認してください。',
+  ],
+  [
+    '支払いの問題',
+    {status: 402, error: {type: 'billing_error', message: 'x'}},
+    'Claudeの残高または利用上限に達しています。Claude Consoleの支払い設定を確認してください。',
+  ],
+  [
     'refusal',
     {content: [], stopReason: 'refusal'},
     '申し訳ありません。そのご依頼にはお答えできません。',
@@ -319,5 +429,14 @@ test('認証情報がなくても日本語で知らせる', async () => {
   vi.unstubAllEnvs();
   expect(errors()).toEqual([
     'Claudeに接続できません。APIキーの設定を確認してください。',
+  ]);
+});
+
+test('インターネットにつながらなければ、そう知らせる', async () => {
+  await start([]);
+  await fake.close();
+  await send('こんにちは');
+  expect(errors()).toEqual([
+    'Claudeにつながりません。インターネット接続を確認してください。',
   ]);
 });

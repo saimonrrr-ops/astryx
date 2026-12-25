@@ -58,6 +58,8 @@ async function setup(items = [makeItem({id: 'a'})]) {
   };
   return {server, user, type};
 }
+/** The time a person takes to read a question before answering. */
+const read = () => act(() => new Promise(resolve => setTimeout(resolve, 750)));
 const state = () => screen.getByTestId('state').textContent;
 const button = (name: string | RegExp) => screen.getByRole('button', {name});
 
@@ -100,6 +102,7 @@ test.each([
   const dialog = await screen.findByRole('alertdialog');
   expect(within(dialog).getByText('メモ「牛乳」を削除しますか？')).toBeTruthy();
   expect(document.activeElement?.textContent).toBe('いいえ');
+  await read();
   await user.click(within(dialog).getByRole('button', {name}));
   await waitFor(() => expect(server.answers).toEqual([{id: 'k', approved}]));
   server.finish();
@@ -152,7 +155,9 @@ test('一覧からの削除も確認を挟む', async () => {
   await user.click(await screen.findByRole('button', {name: 'いいえ'}));
   expect(server.deleted).toEqual([]);
   await user.click(button('「牛乳」を削除'));
-  await user.click(await screen.findByRole('button', {name: 'はい'}));
+  await screen.findByRole('button', {name: 'はい'});
+  await read();
+  await user.click(button('はい'));
   await waitFor(() => expect(server.deleted).toEqual(['a']));
   await waitFor(() => expect(screen.queryByText('牛乳')).toBeNull());
 });
@@ -171,7 +176,9 @@ test('知っておくべき注意書きがある', async () => {
     screen.getByText('記憶を消すと、いまの会話の内容も忘れます。'),
   ).toBeTruthy();
   expect(
-    screen.getByText('音声はブラウザの提供元に送られることがあります。'),
+    screen.getByText(
+      '声を使うと、音声や返事の文がブラウザの提供元に送られることがあります。',
+    ),
   ).toBeTruthy();
 });
 
@@ -204,4 +211,34 @@ test('保存ファイルが壊れていたことを知らせる', async () => {
   expect(
     await screen.findByText('保存ファイルを読めませんでした。'),
   ).toBeTruthy();
+});
+
+test('続けて出た確認は、読む間もない「はい」では答えない', async () => {
+  const {server, user, type} = await setup();
+  await type('全部消して');
+  server.emit({type: 'confirm', id: 'k1', summary: '1件目を削除しますか？'});
+  await screen.findByText('1件目を削除しますか？');
+  await read();
+  await user.click(button('はい'));
+  server.emit({type: 'confirm', id: 'k2', summary: '2件目を削除しますか？'});
+  await screen.findByText('2件目を削除しますか？');
+  await user.click(button('はい'));
+  expect(server.answers).toEqual([{id: 'k1', approved: true}]);
+  await read();
+  await user.click(button('はい'));
+  await waitFor(() => expect(server.answers).toHaveLength(2));
+});
+
+test('表示中の確認は、答えるまで別の確認に変わらない', async () => {
+  const {server, user, type} = await setup();
+  await type('洗濯を消して');
+  await user.click(button('「牛乳」を削除'));
+  await screen.findByText('メモ「牛乳」を削除しますか？');
+  server.emit({type: 'confirm', id: 'k', summary: '洗濯を削除しますか？'});
+  await read();
+  expect(screen.queryByText('洗濯を削除しますか？')).toBeNull();
+  await user.click(button('はい'));
+  await waitFor(() => expect(server.deleted).toEqual(['a']));
+  expect(await screen.findByText('洗濯を削除しますか？')).toBeTruthy();
+  expect(server.answers).toEqual([]);
 });

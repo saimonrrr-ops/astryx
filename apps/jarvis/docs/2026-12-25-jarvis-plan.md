@@ -34,6 +34,7 @@
 ### Task 1: 土台と保存
 
 **Files:**
+
 - Create: `package.json`, `tsconfig.json`, `vite.config.ts`, `index.html`, `.gitignore`, `.env.example`(以下すべて `apps/jarvis/` から)
 - Create: `server/store.ts`
 - Modify: リポジトリの `pnpm-workspace.yaml`, `apps/README.md`
@@ -43,7 +44,13 @@
 
 ```ts
 type Kind = 'note' | 'todo' | 'memory';
-interface Item { id: string; kind: Kind; text: string; done: boolean; createdAt: string }
+interface Item {
+  id: string;
+  kind: Kind;
+  text: string;
+  done: boolean;
+  createdAt: string;
+}
 class Store {
   static open(file: string): Promise<Store>;
   readonly warning: string | null;
@@ -60,12 +67,16 @@ class Store {
 
 ```ts
 test('開き直しても残る', async () => {
-  const item = await (await Store.open(file)).add('memory', 'コーヒーはブラック');
+  const item = await (
+    await Store.open(file)
+  ).add('memory', 'コーヒーはブラック');
   expect((await Store.open(file)).list('memory')).toEqual([item]);
 });
 test('同時に追加しても失われない', async () => {
   const store = await Store.open(file);
-  await Promise.all(Array.from({length: 20}, (_, i) => store.add('todo', `${i}`)));
+  await Promise.all(
+    Array.from({length: 20}, (_, i) => store.add('todo', `${i}`)),
+  );
   expect((await Store.open(file)).list('todo')).toHaveLength(20);
 });
 test('壊れたファイルは退避する', async () => {
@@ -73,7 +84,9 @@ test('壊れたファイルは退避する', async () => {
   const store = await Store.open(file);
   expect(store.list()).toEqual([]);
   expect(store.warning).toContain('store.json.broken-');
-  const kept = (await readdir(dir)).find(name => name.startsWith('store.json.broken-'));
+  const kept = (await readdir(dir)).find(name =>
+    name.startsWith('store.json.broken-'),
+  );
   expect(await readFile(join(dir, kept!), 'utf8')).toBe('{壊れ');
 });
 ```
@@ -88,14 +101,24 @@ test('壊れたファイルは退避する', async () => {
 **Files:** Create: `server/tools.ts` / Test: `server/tools.test.ts`
 
 **Interfaces**
+
 - Consumes: Task 1の `Store`, `Item`
 - Produces:
 
 ```ts
 const toolDefinitions: Anthropic.Beta.Messages.BetaToolUnion[]; // 固定の順序
 type Confirm = (summary: string) => Promise<boolean>;
-interface ToolOutcome { content: string; isError: boolean; removedMemory: boolean }
-function runTool(name: string, input: unknown, store: Store, confirm: Confirm): Promise<ToolOutcome>;
+interface ToolOutcome {
+  content: string;
+  isError: boolean;
+  removedMemory: boolean;
+}
+function runTool(
+  name: string,
+  input: unknown,
+  store: Store,
+  confirm: Confirm,
+): Promise<ToolOutcome>;
 ```
 
 ツールは `add_item {kind, text}`、`list_items {kind?}`、`update_item {id, text?, done?}`、`delete_item {id}` と、サーバー側の `{type: 'web_search_20260318', name: 'web_search', max_uses: 5}`。自作の4つには `eager_input_streaming: true` を付け、入力は実行前にZodで検証する。
@@ -113,17 +136,25 @@ test('断られたら消さない', async () => {
 });
 test('記憶を消したら知らせる', async () => {
   const item = await store.add('memory', '猫が好き');
-  const result = await runTool('delete_item', {id: item.id}, store, async () => true);
+  const result = await runTool(
+    'delete_item',
+    {id: item.id},
+    store,
+    async () => true,
+  );
   expect(store.get(item.id)).toBeUndefined();
   expect(result).toMatchObject({isError: false, removedMemory: true});
 });
-test.each([['add_item', {kind: 'note'}], ['delete_item', {id: 'ない'}], ['unknown', {}]])(
-  '%s の不正な呼び出しは確認も変更もしない', async (name, input) => {
-    const confirm = vi.fn();
-    expect((await runTool(name, input, store, confirm)).isError).toBe(true);
-    expect(confirm).not.toHaveBeenCalled();
-    expect(store.list()).toEqual([]);
-  });
+test.each([
+  ['add_item', {kind: 'note'}],
+  ['delete_item', {id: 'ない'}],
+  ['unknown', {}],
+])('%s の不正な呼び出しは確認も変更もしない', async (name, input) => {
+  const confirm = vi.fn();
+  expect((await runTool(name, input, store, confirm)).isError).toBe(true);
+  expect(confirm).not.toHaveBeenCalled();
+  expect(store.list()).toEqual([]);
+});
 ```
 
 - [ ] **Step 2:** `npm test -- server/tools.test.ts` → FAIL。
@@ -136,6 +167,7 @@ test.each([['add_item', {kind: 'note'}], ['delete_item', {id: 'ない'}], ['unkn
 **Files:** Create: `server/persona.ts`, `server/conversation.ts`, `shared/events.ts` / Test: `server/conversation.test.ts`
 
 **Interfaces**
+
 - Consumes: Task 2の `toolDefinitions`, `runTool`, `Confirm`
 - Produces:
 
@@ -143,7 +175,7 @@ test.each([['add_item', {kind: 'note'}], ['delete_item', {id: 'ない'}], ['unkn
 // shared/events.ts
 type ChatEvent =
   | {type: 'text'; delta: string}
-  | {type: 'activity'; label: string}          // 例「ウェブで調べています」
+  | {type: 'activity'; label: string} // 例「ウェブで調べています」
   | {type: 'source'; title: string; url: string}
   | {type: 'confirm'; id: string; summary: string}
   | {type: 'items-changed'}
@@ -152,7 +184,12 @@ type ChatEvent =
 // server/conversation.ts
 class Conversation {
   constructor(deps: {client: Anthropic; store: Store; now?: () => Date});
-  send(text: string, emit: (e: ChatEvent) => void, confirm: Confirm, signal: AbortSignal): Promise<void>;
+  send(
+    text: string,
+    emit: (e: ChatEvent) => void,
+    confirm: Confirm,
+    signal: AbortSignal,
+  ): Promise<void>;
   reset(): void;
 }
 ```
@@ -168,7 +205,7 @@ class Conversation {
   - `pause_turnは続きを頼みcontainerを引き継ぐ`: 次の要求の `container` が直前のid。再開は5回まで。
   - `max_tokensで切れたツールは実行しない`: 保存内容が変わらず `error` が出る。
   - `記憶を削除したら次の発言は新しい履歴になる`: 次の要求の `messages` が1件で、消した文を含まない。
-  - `中断または失敗した発言は履歴に残らない`: 次の要求の `messages` が、その発言の前の履歴と新しい発言だけ。
+  - 中断または失敗した発言は、見せた文と済んだツールの結果までを履歴に残す(最終点検で変更)。何も起きていなければ残さない。
   - `中断は確認待ちを断ったことにする`: `signal` を中断すると項目が残る。
   - 認証エラー → `Claudeに接続できません。APIキーの設定を確認してください。`、429 → `ただいま利用が集中しています。少し待ってからもう一度お試しください。`、refusal → `申し訳ありません。そのご依頼にはお答えできません。`、それ以外 → `うまく応答できませんでした。もう一度お試しください。`。どの場合も最後に `done`。
 - [ ] **Step 2:** `npm test -- server/conversation.test.ts` → FAIL。
@@ -181,16 +218,17 @@ class Conversation {
 **Files:** Create: `server/app.ts`, `server/main.ts` / Test: `server/app.test.ts`
 
 **Interfaces**
+
 - Consumes: Task 1の `Store`、Task 3の `Conversation`, `ChatEvent`
 - Produces: `createApp(deps: {store: Store; newConversation: () => Conversation; distDir: string}): http.Server`
 
-| 経路 | 働き |
-| --- | --- |
-| `POST /api/conversations` | `{id, warning}` を返す |
-| `POST /api/conversations/:id/messages` `{text}` | `ChatEvent` をSSEで流す。応答中なら409 |
-| `POST /api/confirmations/:id` `{approved}` | 確認に答える。1回だけ有効、なければ404 |
+| 経路                                                              | 働き                                             |
+| ----------------------------------------------------------------- | ------------------------------------------------ |
+| `POST /api/conversations`                                         | `{id, warning}` を返す                           |
+| `POST /api/conversations/:id/messages` `{text}`                   | `ChatEvent` をSSEで流す。応答中なら409           |
+| `POST /api/confirmations/:id` `{approved}`                        | 確認に答える。1回だけ有効、なければ404           |
 | `GET /api/items`、`PATCH /api/items/:id`、`DELETE /api/items/:id` | 一覧、変更、削除。記憶の削除は全会話を `reset()` |
-| その他のGET | `dist` を返す |
+| その他のGET                                                       | `dist` を返す                                    |
 
 - [ ] **Step 1:** 空きポートで実際に起動する失敗テストを書く: SSEの順序、確認の「はい」「いいえ」、同じ確認への2回目が404、接続を切ると確認が `false` になる、記憶の削除で全会話の `reset` が呼ばれる、応答中の2通目が409、空文字と8,000字超が400、`Host` が `evil.example` なら403、`Origin` が別サイトなら403、`/../.env` が `.env` の中身を返さない。
 - [ ] **Step 2:** `npm test -- server/app.test.ts` → FAIL。
@@ -203,20 +241,36 @@ class Conversation {
 **Files:** Create: `src/api.ts`, `src/useJarvis.ts` / Test: `src/api.test.ts`, `src/useJarvis.test.tsx`
 
 **Interfaces**
+
 - Consumes: `ChatEvent`、Task 4の経路
 - Produces:
 
 ```ts
 // api.ts
-function readEvents(body: ReadableStream<Uint8Array>): AsyncGenerator<ChatEvent>;
+function readEvents(
+  body: ReadableStream<Uint8Array>,
+): AsyncGenerator<ChatEvent>;
 // useJarvis.ts
-interface Message { id: string; role: 'user' | 'jarvis'; text: string; sources: {title: string; url: string}[]; error?: string }
+interface Message {
+  id: string;
+  role: 'user' | 'jarvis';
+  text: string;
+  sources: {title: string; url: string}[];
+  error?: string;
+}
 function useJarvis(options: {onText(delta: string): void; onDone(): void}): {
-  messages: Message[]; items: Item[]; busy: boolean; activity: string | null; warning: string | null;
+  messages: Message[];
+  items: Item[];
+  busy: boolean;
+  activity: string | null;
+  warning: string | null;
   confirmation: {id: string; summary: string} | null;
-  send(text: string): Promise<void>; answer(approved: boolean): Promise<void>;
-  stop(): void; newConversation(): Promise<void>;
-  updateItem(id: string, patch: {text?: string; done?: boolean}): Promise<void>; removeItem(id: string): Promise<void>;
+  send(text: string): Promise<void>;
+  answer(approved: boolean): Promise<void>;
+  stop(): void;
+  newConversation(): Promise<void>;
+  updateItem(id: string, patch: {text?: string; done?: boolean}): Promise<void>;
+  removeItem(id: string): Promise<void>;
 };
 ```
 
@@ -231,20 +285,27 @@ function useJarvis(options: {onText(delta: string): void; onDone(): void}): {
 **Files:** Create: `src/speech.ts`, `src/useVoiceInput.ts` / Test: `src/speech.test.ts`, `src/useVoiceInput.test.tsx`
 
 **Interfaces**
+
 - Consumes: Astryxの `useSpeechRecognition`
 - Produces:
 
 ```ts
-class Speaker { // speechSynthesisを包む
+class Speaker {
+  // speechSynthesisを包む
   constructor(onSpeakingChange: (speaking: boolean) => void);
   readonly supported: boolean;
-  enabled: boolean;      // falseにすると読み上げも止まる
+  enabled: boolean; // falseにすると読み上げも止まる
   push(delta: string): void; // 「。！？」と改行で区切り、文ごとに読む
   flush(): void;
   stop(): void;
 }
 function useVoiceInput(onUtterance: (text: string) => void): {
-  supported: boolean; listening: boolean; interim: string; volume: number; error: string | null; toggle(): void;
+  supported: boolean;
+  listening: boolean;
+  interim: string;
+  volume: number;
+  error: string | null;
+  toggle(): void;
 };
 ```
 
@@ -259,6 +320,7 @@ function useVoiceInput(onUtterance: (text: string) => void): {
 **Files:** Create: `src/main.tsx`, `src/App.tsx`, `src/Orb.tsx`, `src/ItemsPanel.tsx`, `src/ConfirmDialog.tsx`, `src/app.css` / Test: `src/App.test.tsx`
 
 **Interfaces**
+
 - Consumes: Task 5の `useJarvis`、Task 6の `Speaker`, `useVoiceInput`
 - Produces: `Orb({state, volume}: {state: 'idle' | 'listening' | 'thinking' | 'speaking'; volume: number})`
 

@@ -59,9 +59,12 @@ export class Speaker {
     }
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.lang = 'ja-JP';
+    const voices = speechSynthesis
+      .getVoices()
+      .filter(voice => voice.lang.startsWith('ja'));
+    // A local voice keeps the reply on this computer.
     utterance.voice =
-      speechSynthesis.getVoices().find(voice => voice.lang.startsWith('ja')) ??
-      null;
+      voices.find(voice => voice.localService) ?? voices[0] ?? null;
     const finish = () => {
       if (this.#active.delete(utterance) && !this.#active.size) {
         this.#onSpeakingChange(false);

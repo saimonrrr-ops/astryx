@@ -15,8 +15,16 @@ const MAX_RESUMES = 5;
 const MAX_TOOL_ROUNDS = 20;
 const GENERIC_ERROR = 'うまく応答できませんでした。もう一度お試しください。';
 
+/** One turn in progress. */
+interface Turn {
+  messages: MessageParam[];
+  /** Text already shown to the user that is not in messages yet. */
+  partial: string;
+}
+
 /** An error whose message is ready to show to the user. */
 class ReplyError extends Error {}
+class RefusalError extends ReplyError {}
 
 export interface ConversationDeps {
   client: Anthropic;
@@ -29,6 +37,7 @@ export class Conversation {
   #deps: ConversationDeps;
   #history: MessageParam[] = [];
   #container: string | undefined;
+  #cutShort = false;
   #memoryRevision: number;
 
   constructor(deps: ConversationDeps) {
@@ -36,7 +45,6 @@ export class Conversation {
     this.#memoryRevision = deps.store.memoryRevision;
   }
 
-  /** Adds the turn to the history only when the whole turn succeeds. */
   async send(
     text: string,
     emit: Emit,
@@ -44,8 +52,9 @@ export class Conversation {
     signal: AbortSignal,
   ): Promise<void> {
     this.#forgetDeletedMemories();
-    try {
-      const messages: MessageParam[] = [
+    const turn: Turn = {
+      partial: '',
+      messages: [
         ...this.#history,
         {
           role: 'user',
@@ -54,10 +63,14 @@ export class Conversation {
             {type: 'text', text},
           ],
         },
-      ];
-      await this.#run(messages, emit, confirm, signal);
-      this.#history = messages;
+      ],
+    };
+    try {
+      await this.#run(turn, emit, confirm, signal);
+      this.#history = turn.messages;
+      this.#cutShort = false;
     } catch (error) {
+      this.#keepUnfinished(turn, error, signal.aborted);
       if (!signal.aborted) {
         this.#deps.log?.(error instanceof Error ? error.message : `${error}`);
         emit({type: 'error', message: toUserMessage(error)});
@@ -66,12 +79,42 @@ export class Conversation {
     emit({type: 'done'});
   }
 
+  /**
+   * The user saw the partial reply, and its tools already ran, so Claude must
+   * know about both. A turn that did nothing is dropped, for a clean retry.
+   */
+  #keepUnfinished({messages, partial}: Turn, error: unknown, stopped: boolean) {
+    const kept = [...messages];
+    let shown = partial;
+    // A paused search cannot be followed by a new user message.
+    while (kept.at(-1)?.role === 'assistant') {
+      const {content} = kept.pop()!;
+      if (Array.isArray(content)) {
+        const text = content.map(block =>
+          block.type === 'text' ? block.text : '',
+        );
+        shown = text.join('') + shown;
+      }
+    }
+    const ranTools = kept.length > this.#history.length + 1;
+    const refused = error instanceof RefusalError;
+    if (!ranTools && (refused || (!stopped && !shown.trim()))) {
+      return;
+    }
+    if (shown.trim()) {
+      kept.push({role: 'assistant', content: [{type: 'text', text: shown}]});
+    }
+    this.#history = kept;
+    this.#cutShort = true;
+  }
+
   /** Old turns can quote a deleted memory, so they must not be sent again. */
   #forgetDeletedMemories() {
     const {memoryRevision} = this.#deps.store;
     if (memoryRevision !== this.#memoryRevision) {
       this.#history = [];
       this.#container = undefined;
+      this.#cutShort = false;
       this.#memoryRevision = memoryRevision;
     }
   }
@@ -89,16 +132,15 @@ export class Conversation {
       `現在の日時: ${now}`,
       '覚えていること:',
       ...(memories.length ? memories : ['- まだありません']),
+      ...(this.#cutShort
+        ? ['前の返事は、利用者の操作または不具合により途中で止まりました。']
+        : []),
       '</context>',
     ].join('\n');
   }
 
-  async #run(
-    messages: MessageParam[],
-    emit: Emit,
-    confirm: Confirm,
-    signal: AbortSignal,
-  ) {
+  async #run(turn: Turn, emit: Emit, confirm: Confirm, signal: AbortSignal) {
+    const {messages} = turn;
     const sources = new Set<string>();
     let resumes = 0;
     let toolRounds = 0;
@@ -106,6 +148,7 @@ export class Conversation {
     while (true) {
       const message = await this.#request(messages, signal, {
         onText: delta => {
+          turn.partial += delta;
           emit({type: 'text', delta: needsBreak ? `\n\n${delta}` : delta});
           needsBreak = false;
         },
@@ -119,23 +162,29 @@ export class Conversation {
       });
       this.#container = message.container?.id ?? this.#container;
       const content = withoutDeclinedCalls(message.content);
-      if (content.length) {
-        messages.push({role: 'assistant', content});
-      }
+      const keep = () => {
+        if (content.length) {
+          messages.push({role: 'assistant', content});
+        }
+        turn.partial = '';
+      };
 
       switch (message.stop_reason) {
         case 'end_turn':
         case 'stop_sequence':
+          keep();
           return;
         case 'pause_turn':
+          keep();
           if (++resumes > MAX_RESUMES) {
             throw new ReplyError(GENERIC_ERROR);
           }
           continue;
         case 'tool_use':
+          keep();
           break;
         case 'refusal':
-          throw new ReplyError(
+          throw new RefusalError(
             '申し訳ありません。そのご依頼にはお答えできません。',
           );
         case 'model_context_window_exceeded':
@@ -150,15 +199,16 @@ export class Conversation {
           throw new ReplyError(GENERIC_ERROR);
       }
 
-      if (++toolRounds > MAX_TOOL_ROUNDS) {
-        throw new ReplyError(GENERIC_ERROR);
-      }
       needsBreak = content.some(block => block.type === 'text');
       emit({type: 'activity', label: '記録を確認しています'});
       messages.push({
         role: 'user',
         content: await this.#runTools(content, emit, confirm, signal),
       });
+      signal.throwIfAborted();
+      if (++toolRounds > MAX_TOOL_ROUNDS) {
+        throw new ReplyError(GENERIC_ERROR);
+      }
     }
   }
 
@@ -203,6 +253,7 @@ export class Conversation {
     return stream.finalMessage();
   }
 
+  /** Every call gets a result, also after a stop, so the history stays valid. */
   async #runTools(
     content: ContentBlock[],
     emit: Emit,
@@ -214,7 +265,15 @@ export class Conversation {
       if (block.type !== 'tool_use') {
         continue;
       }
-      signal.throwIfAborted();
+      if (signal.aborted) {
+        results.push({
+          type: 'tool_result',
+          tool_use_id: block.id,
+          content: '利用者が止めたため、実行しませんでした。',
+          is_error: true,
+        });
+        continue;
+      }
       const outcome = await runTool(
         block.name,
         block.input,
@@ -231,7 +290,6 @@ export class Conversation {
         is_error: outcome.isError,
       });
     }
-    signal.throwIfAborted();
     return results;
   }
 }
@@ -299,5 +357,20 @@ function toUserMessage(error: unknown): string {
   if (error instanceof Anthropic.RateLimitError) {
     return 'ただいま利用が集中しています。少し待ってからもう一度お試しください。';
   }
+  if (error instanceof Anthropic.APIConnectionError) {
+    return 'Claudeにつながりません。インターネット接続を確認してください。';
+  }
+  if (error instanceof Anthropic.APIError && isBillingProblem(error)) {
+    return 'Claudeの残高または利用上限に達しています。Claude Consoleの支払い設定を確認してください。';
+  }
   return GENERIC_ERROR;
+}
+
+/** An empty balance arrives as a plain 400, so only its message tells. */
+function isBillingProblem(error: InstanceType<typeof Anthropic.APIError>) {
+  return (
+    error.type === 'billing_error' ||
+    (error.status === 400 &&
+      /credit balance|usage limits?/i.test(error.message))
+  );
 }

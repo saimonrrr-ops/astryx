@@ -51,20 +51,16 @@ const fake = await startFakeClaude(request => {
 });
 
 async function startServer() {
-  const child = spawn(
-    process.execPath,
-    ['--import', 'tsx', 'server/main.ts'],
-    {
-      cwd: root,
-      env: {
-        ...process.env,
-        ANTHROPIC_API_KEY: 'fake',
-        ANTHROPIC_BASE_URL: fake.url,
-        JARVIS_DATA_FILE: join(dir, 'store.json'),
-      },
-      stdio: ['ignore', 'pipe', 'inherit'],
+  const child = spawn(process.execPath, ['--import', 'tsx', 'server/main.ts'], {
+    cwd: root,
+    env: {
+      ...process.env,
+      ANTHROPIC_API_KEY: 'fake',
+      ANTHROPIC_BASE_URL: fake.url,
+      JARVIS_DATA_FILE: join(dir, 'store.json'),
     },
-  );
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
   await new Promise((resolve, reject) => {
     child.stdout.once('data', resolve);
     child.once('exit', code => reject(new Error(`server exited: ${code}`)));
@@ -116,6 +112,8 @@ try {
   assert.equal(await note.count(), 1);
 
   await ask('やっぱり消して');
+  await dialog.getByText('メモ「牛乳を買う」を削除しますか？').waitFor();
+  await page.waitForTimeout(800);
   await dialog.getByRole('button', {name: 'はい'}).click();
   await note.waitFor({state: 'detached'});
 
@@ -133,7 +131,10 @@ try {
   await page.waitForTimeout(400);
   await page.screenshot({path: join(shots, '4-phone.png')});
   await page.getByRole('button', {name: '記録'}).click();
-  await page.getByRole('dialog').getByText('コーヒーはブラック', {exact: true}).waitFor();
+  await page
+    .getByRole('dialog')
+    .getByText('コーヒーはブラック', {exact: true})
+    .waitFor();
   await page.waitForTimeout(400);
   await page.screenshot({path: join(shots, '5-phone-panel.png')});
 

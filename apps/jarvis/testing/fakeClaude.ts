@@ -12,6 +12,7 @@ interface Block {
 
 export interface FakeReply {
   status?: number;
+  error?: {type: string; message: string};
   content?: Block[];
   stopReason?: string;
   container?: string;
@@ -48,7 +49,7 @@ export async function startFakeClaude(script: FakeScript) {
       res.end(
         JSON.stringify({
           type: 'error',
-          error: {type: 'api_error', message: 'fake failure'},
+          error: reply.error ?? {type: 'api_error', message: 'fake failure'},
         }),
       );
       return;
